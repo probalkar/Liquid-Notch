@@ -1,0 +1,73 @@
+name: Build and Release Liquid Notch
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (MSVC)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (Visual Studio 2022 x64)
+        shell: pwsh
+        run: |
+          $ver = if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v?(\d+\.\d+\.\d+)') {
+            $Matches[1]
+          } else {
+            "1.0.0"
+          }
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DLIQUID_NOTCH_GITHUB_REPO="$($env:GITHUB_REPOSITORY)" `
+            -DLIQUID_NOTCH_APP_VERSION="$ver"
+
+      - name: Build Release Binary
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Package Portable Release Artifacts
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
+          Copy-Item build/Release/LiquidNotch.exe dist/stage/LiquidNotch.exe
+          Copy-Item LICENSE dist/stage/LICENSE
+          Copy-Item README.md dist/stage/README.md
+
+          Copy-Item build/Release/LiquidNotch.exe dist/LiquidNotch.exe
+          Compress-Archive -Path dist/stage/* -DestinationPath "dist/LiquidNotch-$tag-win64.zip" -Force
+
+          Get-FileHash dist/LiquidNotch.exe, "dist/LiquidNotch-$tag-win64.zip" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Encoding ascii dist/SHA256SUMS.txt
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiquidNotch-win64
+          path: |
+            dist/LiquidNotch.exe
+            dist/LiquidNotch-*.zip
+            dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/LiquidNotch.exe
+            dist/LiquidNotch-*.zip
+            dist/SHA256SUMS.txt
