@@ -20,7 +20,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure CMake (Visual Studio 2022 x64)
+      - name: Configure CMake (MSVC x64)
         shell: pwsh
         run: |
           $ver = if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v?(\d+\.\d+\.\d+)') {
@@ -28,7 +28,7 @@ jobs:
           } else {
             "1.0.0"
           }
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+          cmake -S . -B build -A x64 `
             -DLIQUID_NOTCH_GITHUB_REPO="$($env:GITHUB_REPOSITORY)" `
             -DLIQUID_NOTCH_APP_VERSION="$ver"
 
