@@ -24,12 +24,12 @@
 #include <vector>
 
 enum class NotchState { Compact, Expanded, Hidden };
-enum class DragTarget { None, MediaSlider, BassSlider, GlassSlider };
+enum class DragTarget { None, MediaSlider, BassSlider, BassFreqSlider, GlassSlider };
 
 class NotchCompositor {
 public:
     static constexpr float kCanvasWidthDip  = 680.0f;
-    static constexpr float kCanvasHeightDip = 216.0f;
+    static constexpr float kCanvasHeightDip = 252.0f;
 
     void initialize(HWND hwnd, float dpi_scale, int win_x, int win_y, int win_w, int win_h);
     void set_state(NotchState state);
@@ -103,12 +103,13 @@ private:
     bool step_backdrop_capture();
 
     bool has_media_layout() const noexcept;
+    bool waves_enabled() const noexcept;
     float measure_compact_title_width(const std::wstring& title) const;
     D2D1_RECT_F slider_bounds_dip() const noexcept;
     D2D1_RECT_F lyrics_pane_bounds_dip() const noexcept;
     D2D1_RECT_F media_button_rect_dip(int index) const noexcept;
     D2D1_RECT_F gear_button_rect_dip() const noexcept;
-    D2D1_RECT_F settings_slider_rect_dip(int row) const noexcept; // 0 = bass intensity, 1 = glass transparency
+    D2D1_RECT_F settings_slider_rect_dip(int row) const noexcept; // 0 = intensity, 1 = frequency, 2 = glass
     D2D1_RECT_F startup_row_rect_dip() const noexcept;
     D2D1_RECT_F check_updates_btn_rect_dip() const noexcept;
     D2D1_RECT_F update_accept_btn_rect_dip() const noexcept;

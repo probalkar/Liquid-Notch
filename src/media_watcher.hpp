@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -64,6 +65,15 @@ public:
     }
 
 private:
+    static uint64_t fnv1a_64(const std::vector<uint8_t>& bytes) noexcept {
+        uint64_t hash = 14695981039346656037ull;
+        for (uint8_t b : bytes) {
+            hash ^= static_cast<uint64_t>(b);
+            hash *= 1099511628211ull;
+        }
+        return hash;
+    }
+
     static std::vector<uint8_t> read_thumbnail_bytes(
         const winrt::Windows::Storage::Streams::IRandomAccessStreamReference& ref)
     {
@@ -76,8 +86,10 @@ private:
             if (size == 0) return out;
 
             winrt::Windows::Storage::Streams::DataReader reader(stream.GetInputStreamAt(0));
-            reader.LoadAsync(size).get();
-            out.resize(size);
+            const uint32_t loaded = reader.LoadAsync(size).get();
+            if (loaded == 0) return out;
+
+            out.resize(loaded);
             reader.ReadBytes(out);
         } catch (...) {
             out.clear();
@@ -99,13 +111,17 @@ private:
 
         std::wstring last_track_key;
         uint64_t thumb_counter = 0;
+        uint64_t cached_thumb_hash = 0;
         std::vector<uint8_t> cached_thumb;
+        auto track_changed_at = std::chrono::steady_clock::now();
+        auto last_thumb_poll  = std::chrono::steady_clock::time_point{};
 
         std::wstring last_title, last_artist;
         bool last_session = false;
         bool last_playing = false;
         double last_duration = -1.0;
         double last_reported_pos = -1.0;
+        uint64_t last_thumb_id = 0;
 
         while (m_running) {
             MediaCommand cmd = MediaCommand::None;
@@ -127,18 +143,19 @@ private:
                     } else if (cmd == MediaCommand::Previous) {
                         session.TrySkipPreviousAsync().get();
                     } else if (cmd == MediaCommand::Seek || cmd == MediaCommand::SeekAndPlay) {
-                                            auto tl = session.GetTimelineProperties();
-                                            const int64_t start_ticks = tl.StartTime().count();
-                                            const int64_t req_ticks = start_ticks + static_cast<int64_t>(seek_sec * 10'000'000.0);
-                                            session.TryChangePlaybackPositionAsync(req_ticks).get();
-                                            if (cmd == MediaCommand::SeekAndPlay) {
-                                                session.TryPlayAsync().get();
-                                            }
-                                        }
+                        auto tl = session.GetTimelineProperties();
+                        const int64_t start_ticks = tl.StartTime().count();
+                        const int64_t req_ticks = start_ticks + static_cast<int64_t>(seek_sec * 10'000'000.0);
+                        session.TryChangePlaybackPositionAsync(req_ticks).get();
+                        if (cmd == MediaCommand::SeekAndPlay) {
+                            session.TryPlayAsync().get();
+                        }
+                    }
                 }
 
+                const auto now = std::chrono::steady_clock::now();
                 MediaInfo current{};
-                current.position_sync = std::chrono::steady_clock::now();
+                current.position_sync = now;
 
                 if (session) {
                     current.has_session = true;
@@ -153,11 +170,34 @@ private:
 
                         const std::wstring key = current.title + L"||" + current.artist;
                         if (key != last_track_key) {
-                            last_track_key = key;
-                            cached_thumb = read_thumbnail_bytes(props.Thumbnail());
+                            last_track_key    = key;
+                            track_changed_at  = now;
+                            last_thumb_poll   = now;
+                            cached_thumb      = read_thumbnail_bytes(props.Thumbnail());
+                            cached_thumb_hash = fnv1a_64(cached_thumb);
                             ++thumb_counter;
+                        } else {
+                            // Browsers often publish a placeholder icon first and update artwork asynchronously
+                            const auto since_track_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                now - track_changed_at).count();
+                            const auto since_poll_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                now - last_thumb_poll).count();
+
+                            if (cached_thumb.empty() || since_track_ms < 12000 || since_poll_ms >= 2500) {
+                                last_thumb_poll = now;
+                                std::vector<uint8_t> fresh = read_thumbnail_bytes(props.Thumbnail());
+                                if (!fresh.empty()) {
+                                    const uint64_t fresh_hash = fnv1a_64(fresh);
+                                    if (fresh.size() != cached_thumb.size() || fresh_hash != cached_thumb_hash) {
+                                        cached_thumb      = std::move(fresh);
+                                        cached_thumb_hash = fresh_hash;
+                                        ++thumb_counter;
+                                    }
+                                }
+                            }
                         }
-                        current.thumbnail_id = thumb_counter;
+
+                        current.thumbnail_id    = thumb_counter;
                         current.thumbnail_bytes = cached_thumb;
                     }
 
@@ -166,7 +206,6 @@ private:
                     const double end_s   = std::chrono::duration<double>(tl.EndTime()).count();
                     double pos_s         = std::chrono::duration<double>(tl.Position()).count();
 
-                    // Extrapolate from browser's last SMTC timeline timestamp
                     auto last_upd = tl.LastUpdatedTime();
                     if (current.is_playing && last_upd.time_since_epoch().count() > 0) {
                         const double elapsed = std::chrono::duration<double>(winrt::clock::now() - last_upd).count();
@@ -180,6 +219,7 @@ private:
                 } else {
                     last_track_key.clear();
                     cached_thumb.clear();
+                    cached_thumb_hash = 0;
                 }
 
                 const bool changed =
@@ -187,16 +227,19 @@ private:
                     current.is_playing  != last_playing ||
                     current.title       != last_title ||
                     current.artist      != last_artist ||
+                    current.thumbnail_id != last_thumb_id ||
                     std::fabs(current.duration_sec - last_duration) > 0.25 ||
                     std::fabs(current.position_sec - last_reported_pos) > 1.2 ||
-                    cmd == MediaCommand::Seek || cmd == MediaCommand::SeekAndPlay;
+                    cmd == MediaCommand::Seek ||
+                    cmd == MediaCommand::SeekAndPlay;
 
                 if (changed) {
-                    last_session = current.has_session;
-                    last_playing = current.is_playing;
-                    last_title   = current.title;
-                    last_artist  = current.artist;
-                    last_duration = current.duration_sec;
+                    last_session      = current.has_session;
+                    last_playing      = current.is_playing;
+                    last_title        = current.title;
+                    last_artist       = current.artist;
+                    last_thumb_id     = current.thumbnail_id;
+                    last_duration     = current.duration_sec;
                     last_reported_pos = current.position_sec;
 
                     {

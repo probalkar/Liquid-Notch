@@ -296,6 +296,10 @@ bool NotchCompositor::has_media_layout() const noexcept {
     return m_media.has_session && !m_media.title.empty();
 }
 
+bool NotchCompositor::waves_enabled() const noexcept {
+    return m_settings.bass_intensity > 0.01f && m_settings.bass_frequency > 0.005f;
+}
+
 float NotchCompositor::measure_compact_title_width(const std::wstring& title) const {
     if (title.empty() || !m_dwrite_factory || !m_font_compact) return 0.0f;
     com_ptr<IDWriteTextLayout> layout;
@@ -334,7 +338,7 @@ void NotchCompositor::update_targets() {
             m_bot_r.target  = 26.0f;
         } else if (m_settings_open) {
             m_width.target  = 436.0f;
-            m_height.target = 186.0f;
+            m_height.target = 224.0f;
             m_ear_r.target  = 15.0f;
             m_bot_r.target  = 28.0f;
         } else if (has_media_layout()) {
@@ -432,8 +436,19 @@ void NotchCompositor::set_state(NotchState state) {
 void NotchCompositor::set_settings(const NotchSettings& settings) {
     m_settings = settings;
     m_settings.bass_intensity     = std::clamp(m_settings.bass_intensity, 0.0f, 2.0f);
+    m_settings.bass_frequency     = std::clamp(m_settings.bass_frequency, 0.0f, 1.0f);
     m_settings.glass_transparency = std::clamp(m_settings.glass_transparency, 0.0f, 1.0f);
     m_startup_knob.target         = m_settings.start_with_windows ? 100.0f : 0.0f;
+
+    // Immediately silence any in-flight waves if Bass Wave Frequency or Intensity is turned to 0%
+    if (!waves_enabled()) {
+        for (auto& r : m_ripples) {
+            r.age = 2.0f;
+            r.strength = 0.0f;
+        }
+        m_beat_glow = 0.0f;
+    }
+
     m_needs_redraw = true;
 }
 
@@ -463,7 +478,7 @@ void NotchCompositor::set_update_banner_open(bool open) {
 }
 
 void NotchCompositor::trigger_preview_ripple(float strength) {
-    if (m_settings.bass_intensity <= 0.01f) return;
+    if (!waves_enabled()) return;
     const float str = std::clamp(strength, 0.45f, 1.0f);
     m_ripples[m_next_ripple] = { 0.0f, str };
     m_next_ripple = (m_next_ripple + 1) % m_ripples.size();
@@ -505,7 +520,7 @@ void NotchCompositor::set_media_info(const MediaInfo& info) {
     if (!m_media.title.empty()) {
         m_display_title = m_media.title;
     }
-    if (title_changed && m_media.is_playing && m_state == NotchState::Compact && m_settings.bass_intensity > 0.01f) {
+    if (title_changed && m_media.is_playing && m_state == NotchState::Compact && waves_enabled()) {
         m_ripples[m_next_ripple] = { 0.0f, 0.50f };
         m_next_ripple = (m_next_ripple + 1) % m_ripples.size();
     }
@@ -607,18 +622,18 @@ D2D1_RECT_F NotchCompositor::startup_row_rect_dip() const noexcept {
     const float left = (kCanvasWidthDip - m_width.value) * 0.5f;
     return D2D1::RectF(
         left + 20.0f,
-        m_offset_y.value + 113.0f,
+        m_offset_y.value + 151.0f,
         left + m_width.value - 20.0f,
-        m_offset_y.value + 141.0f);
+        m_offset_y.value + 179.0f);
 }
 
 D2D1_RECT_F NotchCompositor::check_updates_btn_rect_dip() const noexcept {
     const float left = (kCanvasWidthDip - m_width.value) * 0.5f;
     return D2D1::RectF(
         left + m_width.value - 154.0f,
-        m_offset_y.value + 147.0f,
+        m_offset_y.value + 185.0f,
         left + m_width.value - 24.0f,
-        m_offset_y.value + 173.0f);
+        m_offset_y.value + 211.0f);
 }
 
 D2D1_RECT_F NotchCompositor::update_accept_btn_rect_dip() const noexcept {
@@ -740,7 +755,7 @@ int NotchCompositor::update(float dt, const AudioBeatSnapshot& beat, bool force_
     if (playing_compact != m_was_playing_compact) {
         m_was_playing_compact = playing_compact;
         m_media_morph.target = playing_compact ? 100.0f : 0.0f;
-        if (m_state == NotchState::Compact && m_settings.bass_intensity > 0.01f) {
+        if (m_state == NotchState::Compact && waves_enabled()) {
             m_ripples[m_next_ripple] = { 0.0f, 0.58f };
             m_next_ripple = (m_next_ripple + 1) % m_ripples.size();
             m_beat_glow = std::max(m_beat_glow, 0.45f);
@@ -773,7 +788,7 @@ int NotchCompositor::update(float dt, const AudioBeatSnapshot& beat, bool force_
     if (playing_visible) {
         if (beat.beat_count != m_last_beat_count) {
             m_last_beat_count = beat.beat_count;
-            if (m_settings.bass_intensity > 0.01f) {
+            if (waves_enabled()) {
                 const float str = std::clamp(beat.beat_strength, 0.55f, 1.0f);
                 m_ripples[m_next_ripple] = { 0.0f, str };
                 m_next_ripple = (m_next_ripple + 1) % m_ripples.size();
@@ -1015,10 +1030,10 @@ void NotchCompositor::render_liquid_glass_passes() {
         cb->ear_r              = m_ear_r.value * s;
         cb->bot_r              = m_bot_r.value * s;
         cb->expand_t           = exp_a;
-        cb->beat_glow          = m_beat_glow;
+        cb->beat_glow          = waves_enabled() ? m_beat_glow : 0.0f;
         cb->morph_t            = std::clamp(m_media_morph.value * 0.01f, 0.0f, 1.0f);
         cb->compact_alpha      = (exp_a < 0.45f) ? (1.0f - exp_a / 0.45f) : 0.0f;
-        cb->wave_intensity     = std::clamp(m_settings.bass_intensity, 0.0f, 2.0f);
+        cb->wave_intensity     = waves_enabled() ? std::clamp(m_settings.bass_intensity, 0.0f, 2.0f) : 0.0f;
         cb->glass_transparency = std::clamp(m_settings.glass_transparency, 0.0f, 1.0f);
 
         const bool center_origin = m_settings_open || m_update_banner_open || !has_media_layout();
@@ -1307,14 +1322,21 @@ void NotchCompositor::render_settings_panel(ID2D1DeviceContext* dc, float left, 
     draw_slider_row(0, L"Bass Wave Intensity", m_settings.bass_intensity / 2.0f, bass_buf,
         D2D1::ColorF(0.36f, 0.84f, 1.00f), D2D1::ColorF(1.00f, 0.56f, 0.44f));
 
+    const int freq_pct = static_cast<int>(std::lround(m_settings.bass_frequency * 100.0f));
+    wchar_t freq_buf[16]{};
+    if (freq_pct == 0) swprintf_s(freq_buf, L"Off");
+    else               swprintf_s(freq_buf, L"%d%%", freq_pct);
+    draw_slider_row(1, L"Bass Wave Frequency", m_settings.bass_frequency, freq_buf,
+        D2D1::ColorF(0.68f, 0.56f, 1.00f), D2D1::ColorF(0.38f, 0.90f, 1.00f));
+
     const int glass_pct = static_cast<int>(std::lround(m_settings.glass_transparency * 100.0f));
     wchar_t glass_buf[24]{};
     if (glass_pct == 0) swprintf_s(glass_buf, L"Solid");
     else                swprintf_s(glass_buf, L"%d%%", glass_pct);
-    draw_slider_row(1, L"Liquid Glass Transparency", m_settings.glass_transparency, glass_buf,
+    draw_slider_row(2, L"Liquid Glass Transparency", m_settings.glass_transparency, glass_buf,
         D2D1::ColorF(0.55f, 0.78f, 1.00f), D2D1::ColorF(0.88f, 0.96f, 1.00f));
 
-    // Row 2: Start with Windows toggle (clean, no hover background box)
+    // Row 3: Start with Windows toggle (clean, no hover background box)
     const D2D1_RECT_F srow = startup_row_rect_dip();
     draw_text_shadowed(dc, L"Start with Windows", m_font_sub.get(),
         srow.left + 6.0f, srow.top, (srow.right - srow.left) - 62.0f, srow.bottom - srow.top,
@@ -1342,7 +1364,7 @@ void NotchCompositor::render_settings_panel(ID2D1DeviceContext* dc, float left, 
     const float knob_cy = sw_y + sw_h * 0.5f;
     dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knob_cx, knob_cy), 6.8f, 6.8f), knob_brush.get());
 
-    // Row 3: Version status + Check/Install Updates button
+    // Row 4: Version status + Check/Install Updates button
     const D2D1_RECT_F ubtn = check_updates_btn_rect_dip();
     const bool ubtn_hot = m_cursor_inside && pt_in_rect(m_cursor_x, m_cursor_y, ubtn);
 
@@ -1548,7 +1570,8 @@ void NotchCompositor::render_ui_overlay() {
             }
 
             if (split_x > x0 + 1.0f) {
-                const float amp = m_media.is_playing ? (2.5f + m_beat_glow * 1.1f * std::min(m_settings.bass_intensity, 1.5f)) : 0.0f;
+                const float beat_boost = waves_enabled() ? (m_beat_glow * 1.1f * std::min(m_settings.bass_intensity, 1.5f)) : 0.0f;
+                const float amp = m_media.is_playing ? (2.5f + beat_boost) : 0.0f;
                 const float freq = 0.34f;
                 com_ptr<ID2D1PathGeometry> wave_geom;
                 if (SUCCEEDED(m_d2d_factory->CreatePathGeometry(wave_geom.put()))) {
@@ -1739,7 +1762,8 @@ DragTarget NotchCompositor::hit_test_drag_dip(float x, float y) const noexcept {
     if (m_state != NotchState::Expanded || m_update_banner_open) return DragTarget::None;
     if (m_settings_open) {
         if (pt_in_rect(x, y, settings_slider_rect_dip(0))) return DragTarget::BassSlider;
-        if (pt_in_rect(x, y, settings_slider_rect_dip(1))) return DragTarget::GlassSlider;
+        if (pt_in_rect(x, y, settings_slider_rect_dip(1))) return DragTarget::BassFreqSlider;
+        if (pt_in_rect(x, y, settings_slider_rect_dip(2))) return DragTarget::GlassSlider;
         return DragTarget::None;
     }
     if (has_media_layout() && m_media.duration_sec > 0.0 && pt_in_rect(x, y, slider_bounds_dip())) {
@@ -1792,7 +1816,9 @@ double NotchCompositor::slider_x_to_seconds(float x) const noexcept {
 }
 
 float NotchCompositor::settings_slider_x_to_unit(DragTarget target, float x) const noexcept {
-    const int row = (target == DragTarget::BassSlider) ? 0 : 1;
+    int row = 2;
+    if (target == DragTarget::BassSlider)          row = 0;
+    else if (target == DragTarget::BassFreqSlider) row = 1;
     const D2D1_RECT_F sb = settings_slider_rect_dip(row);
     return std::clamp((x - sb.left) / std::max(1.0f, sb.right - sb.left), 0.0f, 1.0f);
 }

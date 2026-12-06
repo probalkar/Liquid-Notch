@@ -18,7 +18,7 @@ struct AudioBeatSnapshot {
     float level = 0.0f;         // 0..1 overall loudness
     float bass = 0.0f;          // 0..1 sub-bass energy
     float beat_strength = 0.0f; // 0..1 strength of last bass beat
-    uint32_t beat_count = 0;    // increments once per deep bass beat
+    uint32_t beat_count = 0;    // increments once per detected bass beat
 };
 
 class AudioBeatWatcher {
@@ -33,6 +33,11 @@ public:
     void stop() {
         m_running = false;
         if (m_thread.joinable()) m_thread.join();
+    }
+
+    // 0.0 = Off (absolutely no beats/waves), 0.01 = rarest deep drops, 1.0 = frequent punchy kicks
+    void set_frequency(float freq) noexcept {
+        m_frequency.store(std::clamp(freq, 0.0f, 1.0f), std::memory_order_relaxed);
     }
 
     AudioBeatSnapshot snapshot() const noexcept {
@@ -123,23 +128,30 @@ private:
         if (FAILED(client->GetService(IID_PPV_ARGS(capture.put())))) return;
         if (FAILED(client->Start())) return;
 
-        // 2nd-order Butterworth low-pass biquad tuned to 95 Hz for selective deep sub-bass drops
-        constexpr double kPi = 3.14159265358979323846;
-        constexpr double kCutoffHz = 95.0;
-        const double omega  = 2.0 * kPi * kCutoffHz / sample_rate;
-        const double sn     = std::sin(omega);
-        const double cs     = std::cos(omega);
-        const double alpha  = sn / (2.0 * 0.7071067811865476);
-        const double a0_inv = 1.0 / (1.0 + alpha);
+        // Live-adjustable 2nd-order Butterworth low-pass biquad (95 Hz at 1% -> 195 Hz at 100%)
+        double b0 = 0.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+        double z1 = 0.0, z2 = 0.0;
+        float applied_norm = -1.0f;
 
-        const double b0 = ((1.0 - cs) * 0.5) * a0_inv;
-        const double b1 =  (1.0 - cs)        * a0_inv;
-        const double b2 = ((1.0 - cs) * 0.5) * a0_inv;
-        const double a1 = (-2.0 * cs)        * a0_inv;
-        const double a2 =  (1.0 - alpha)     * a0_inv;
+        auto update_biquad = [&](float fn) {
+            constexpr double kPi = 3.14159265358979323846;
+            const double cutoff_hz = 95.0 + 100.0 * static_cast<double>(std::clamp(fn, 0.0f, 1.0f));
+            const double omega  = 2.0 * kPi * cutoff_hz / sample_rate;
+            const double sn     = std::sin(omega);
+            const double cs     = std::cos(omega);
+            const double alpha  = sn / (2.0 * 0.7071067811865476);
+            const double a0_inv = 1.0 / (1.0 + alpha);
 
-        double z1 = 0.0;
-        double z2 = 0.0;
+            b0 = ((1.0 - cs) * 0.5) * a0_inv;
+            b1 =  (1.0 - cs)        * a0_inv;
+            b2 = ((1.0 - cs) * 0.5) * a0_inv;
+            a1 = (-2.0 * cs)        * a0_inv;
+            a2 =  (1.0 - alpha)     * a0_inv;
+            applied_norm = fn;
+        };
+
+        const float init_f = m_frequency.load(std::memory_order_relaxed);
+        update_biquad(init_f > 0.005f ? std::clamp((init_f - 0.01f) / 0.99f, 0.0f, 1.0f) : 0.0f);
 
         const uint32_t hop_frames = std::max<uint32_t>(128, static_cast<uint32_t>(sample_rate * 0.015));
         const float hop_dt = static_cast<float>(hop_frames / sample_rate);
@@ -163,6 +175,14 @@ private:
         auto last_dev_check = std::chrono::steady_clock::now();
 
         auto evaluate_hop = [&]() {
+            const float f = m_frequency.load(std::memory_order_relaxed);
+            const bool enabled = (f > 0.005f);
+            const float fn = enabled ? std::clamp((f - 0.01f) / 0.99f, 0.0f, 1.0f) : 0.0f;
+
+            if (enabled && std::fabs(fn - applied_norm) > 0.01f) {
+                update_biquad(fn);
+            }
+
             const double inv_n = 1.0 / static_cast<double>(hop_frames);
             const float rms_full = static_cast<float>(std::sqrt(hop_full_sq * inv_n));
             const float rms_bass = static_cast<float>(std::sqrt(hop_bass_sq * inv_n));
@@ -189,22 +209,31 @@ private:
             const float flux = std::max(0.0f, rms_bass - prev_bass);
             prev_bass = rms_bass;
 
-            // Selective sub-bass thresholds (heavy bass beats only)
-            const bool is_bassy    = (rms_bass > 0.0006f) && (rms_bass > rms_high * 0.28f);
-            const bool has_attack  = (flux > std::max(0.00018f, avg_flux * 2.35f));
-            const bool above_floor = (rms_bass > avg_bass * 1.30f);
-            const bool dipped      = (min_since_beat < beat_peak * 0.75f) || (since_beat >= 0.50f);
+            // At 0% frequency, emit zero beats while keeping rolling baselines warm for instant resume
+            if (enabled) {
+                const float high_ratio  = 0.28f - 0.16f * fn; // 0.28 (strict sub-bass) -> 0.12 (broad punch)
+                const float flux_mult   = 2.35f - 1.00f * fn; // 2.35x -> 1.35x
+                const float floor_mult  = 1.30f - 0.24f * fn; // 1.30x -> 1.06x
+                const float dip_ratio   = 0.75f + 0.17f * fn; // 0.75 -> 0.92
+                const float dip_timeout = 0.50f - 0.28f * fn; // 0.50s -> 0.22s
+                const float cooldown_cd = 0.44f - 0.31f * fn; // 0.44s (rare drops) -> 0.13s (fast kicks)
 
-            if (is_bassy && has_attack && above_floor && dipped && cooldown_sec <= 0.0f) {
-                const float ratio = rms_bass / std::max(0.0006f, avg_bass);
-                const float strength = std::clamp((ratio - 0.85f) * 0.68f, 0.58f, 1.0f);
-                m_beat_strength.store(strength, std::memory_order_relaxed);
-                m_beat_count.fetch_add(1, std::memory_order_relaxed);
+                const bool is_bassy    = (rms_bass > 0.0006f) && (rms_bass > rms_high * high_ratio);
+                const bool has_attack  = (flux > std::max(0.00018f, avg_flux * flux_mult));
+                const bool above_floor = (rms_bass > avg_bass * floor_mult);
+                const bool dipped      = (min_since_beat < beat_peak * dip_ratio) || (since_beat >= dip_timeout);
 
-                cooldown_sec   = 0.44f;
-                since_beat     = 0.0f;
-                beat_peak      = rms_bass;
-                min_since_beat = rms_bass;
+                if (is_bassy && has_attack && above_floor && dipped && cooldown_sec <= 0.0f) {
+                    const float ratio = rms_bass / std::max(0.0006f, avg_bass);
+                    const float strength = std::clamp((ratio - 0.85f) * 0.68f, 0.58f, 1.0f);
+                    m_beat_strength.store(strength, std::memory_order_relaxed);
+                    m_beat_count.fetch_add(1, std::memory_order_relaxed);
+
+                    cooldown_sec   = cooldown_cd;
+                    since_beat     = 0.0f;
+                    beat_peak      = rms_bass;
+                    min_since_beat = rms_bass;
+                }
             }
 
             const float clamped_flux = std::min(flux, avg_flux * 3.0f + 0.0008f);
@@ -297,6 +326,7 @@ private:
 
     std::atomic<bool> m_running{ false };
     std::thread m_thread;
+    std::atomic<float> m_frequency{ 0.25f };
     std::atomic<float> m_level{ 0.0f };
     std::atomic<float> m_bass{ 0.0f };
     std::atomic<float> m_beat_strength{ 0.0f };

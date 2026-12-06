@@ -182,6 +182,10 @@ void apply_settings_slider(HWND hwnd, AppContext* ctx, DragTarget target, float 
                 ctx->compositor.trigger_preview_ripple(0.85f);
             }
         }
+    } else if (target == DragTarget::BassFreqSlider) {
+        ctx->settings.bass_frequency = u;
+        ctx->audio_beat.set_frequency(u);
+        ctx->compositor.set_settings(ctx->settings);
     } else if (target == DragTarget::GlassSlider) {
         ctx->settings.glass_transparency = u;
         ctx->compositor.set_settings(ctx->settings);
@@ -330,6 +334,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ctx->compositor.set_scrub_preview(true, frac);
             set_anim_rate(hwnd, ctx, 2);
         } else if (ctx->active_drag == DragTarget::BassSlider ||
+                   ctx->active_drag == DragTarget::BassFreqSlider ||
                    ctx->active_drag == DragTarget::GlassSlider) {
             apply_settings_slider(hwnd, ctx, ctx->active_drag, x, true);
         }
@@ -444,7 +449,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else {
             apply_settings_slider(hwnd, ctx, finished, x, false);
             AppSettingsStore::save_sliders(ctx->settings);
-            if (finished == DragTarget::BassSlider) {
+            if (finished == DragTarget::BassSlider || finished == DragTarget::BassFreqSlider) {
+                // Emits a confirmation ripple only when frequency > 0% and intensity > 0%
                 ctx->compositor.trigger_preview_ripple(0.90f);
             }
         }
@@ -611,6 +617,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
     ctx->settings = AppSettingsStore::load();
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctx.get()));
 
+    ctx->audio_beat.set_frequency(ctx->settings.bass_frequency);
     ctx->compositor.set_settings(ctx->settings);
     ctx->compositor.initialize(hwnd, dpi_scale, win_x, win_y, win_w, win_h);
     ctx->media.start(hwnd);
