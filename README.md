@@ -2,7 +2,12 @@
 
 A lightweight, native C++20 Windows desktop notch with real-time **Direct3D 11 Snell's Law liquid-glass refraction**, **WASAPI sub-bass 3D ripples**, **live synced lyrics**, **cursor-tracking idle eyes**, and **one-click in-app auto-updates** — built with zero Electron/WebView overhead and zero disk caching.
 
-> **Demo Tip:** Drag and drop a short `.mp4` or `.gif` screen recording here in GitHub's README editor to showcase the liquid-glass refraction, eye-to-title transfusion, and bouncing vinyl player.
+> **Demo Tip:**
+
+
+https://github.com/user-attachments/assets/0b033032-01fc-4c08-8d08-484e9115a1a6
+
+
 
 ---
 
