@@ -1192,8 +1192,8 @@ void NotchCompositor::render_update_banner(ID2D1DeviceContext* dc, float left, f
     const bool busy = is_update_busy(m_update.state);
 
     if (m_update.state == UpdateState::Available) {
-        heading = L"Update Available  —  v" + m_update.latest_version;
-        sub = L"Current v" + m_update.current_version + L"  •  SHA-256 verified  •  Settings kept";
+        heading = L"Update Available  \u2014  v" + m_update.latest_version;
+        sub = L"Current v" + m_update.current_version + L"  \u2022  SHA-256 verified  \u2022  Settings kept";
     } else if (m_update.state == UpdateState::Error) {
         heading = L"Update Could Not Complete";
         if (sub.empty()) sub = L"Please try again later";
@@ -1369,8 +1369,8 @@ void NotchCompositor::render_settings_panel(ID2D1DeviceContext* dc, float left, 
     const bool ubtn_hot = m_cursor_inside && pt_in_rect(m_cursor_x, m_cursor_y, ubtn);
 
     std::wstring ver_lbl = L"v" + m_update.current_version;
-    if (m_update.state == UpdateState::UpToDate)      ver_lbl += L"  •  Up to date";
-    else if (m_update.state == UpdateState::Checking) ver_lbl += L"  •  Checking...";
+    if (m_update.state == UpdateState::UpToDate)      ver_lbl += L"  \u2022  Up to date";
+    else if (m_update.state == UpdateState::Checking) ver_lbl += L"  \u2022  Checking...";
     else if (m_update.state == UpdateState::Error && !m_update.status_text.empty()) {
         ver_lbl = m_update.status_text;
     }

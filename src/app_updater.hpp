@@ -759,7 +759,7 @@ private:
                 if (manual) publish_state(UpdateState::Error, L"Release assets incomplete", 0.0f, true);
                 return;
             }
-            publish_state(UpdateState::Available, L"SHA-256 verified • Settings preserved", 0.0f, manual);
+            publish_state(UpdateState::Available, L"SHA-256 verified \u2022 Settings preserved", 0.0f, manual);
         } else if (manual) {
             publish_state(UpdateState::UpToDate, L"You're on the latest version", 0.0f, true);
         }
@@ -800,7 +800,7 @@ private:
                 if (!m_cached_release.html_url.empty()) {
                     ShellExecuteW(nullptr, L"open", m_cached_release.html_url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 }
-                publish_state(UpdateState::Error, L"Read-only folder — opened GitHub release", 0.0f, true);
+                publish_state(UpdateState::Error, L"Read-only folder \u2014 opened GitHub release", 0.0f, true);
             } else {
                 publish_state(UpdateState::Error, dl_err, 0.0f, true);
             }
@@ -810,7 +810,7 @@ private:
         publish_state(UpdateState::Verifying, L"Verifying SHA-256 signature...", 0.99f, true);
         if (computed_sha != *expected_sha) {
             DeleteFileW(new_path.c_str());
-            publish_state(UpdateState::Error, L"SHA-256 mismatch — update aborted", 0.0f, true);
+            publish_state(UpdateState::Error, L"SHA-256 mismatch \u2014 update aborted", 0.0f, true);
             return;
         }
 
@@ -822,7 +822,7 @@ private:
             DeleteFileW(new_path.c_str());
             if (err == ERROR_ACCESS_DENIED && !m_cached_release.html_url.empty()) {
                 ShellExecuteW(nullptr, L"open", m_cached_release.html_url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                publish_state(UpdateState::Error, L"Read-only folder — opened GitHub release", 0.0f, true);
+                publish_state(UpdateState::Error, L"Read-only folder \u2014 opened GitHub release", 0.0f, true);
             } else {
                 publish_state(UpdateState::Error, L"Could not replace running binary", 0.0f, true);
             }

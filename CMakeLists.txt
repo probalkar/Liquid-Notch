@@ -32,7 +32,7 @@ if(NOT LIQUID_NOTCH_GITHUB_REPO STREQUAL "")
 endif()
 
 if(MSVC)
-    target_compile_options(LiquidNotch PRIVATE /W4 /permissive-)
+    target_compile_options(LiquidNotch PRIVATE /W4 /permissive- /utf-8)
 endif()
 
 target_link_libraries(LiquidNotch PRIVATE
